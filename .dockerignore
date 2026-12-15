@@ -1,0 +1,16 @@
+.env*
+.venv
+.git
+*.egg-info
+build
+dist
+__pycache__
+.pytest_cache
+google-ads-skills
+tests
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+credentials.json
+client_secret*.json

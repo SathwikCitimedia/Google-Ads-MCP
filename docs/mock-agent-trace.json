@@ -1,0 +1,81 @@
+{
+  "source": "simulated Google Ads service",
+  "tools_discovered": 79,
+  "tool_calls": [
+    {
+      "tool": "google_ads_list_accounts",
+      "result": "passed"
+    },
+    {
+      "tool": "keyword_planning_resolve_targeting",
+      "result": "passed"
+    },
+    {
+      "tool": "keyword_planning_generate_keyword_ideas",
+      "result": "passed"
+    },
+    {
+      "tool": "keyword_planning_find_keyword_conflicts",
+      "result": "passed"
+    },
+    {
+      "tool": "keyword_planning_get_keyword_historical_metrics",
+      "result": "passed"
+    },
+    {
+      "tool": "keyword_planning_compare_keyword_forecasts",
+      "result": "passed"
+    },
+    {
+      "tool": "campaign_creation_validate_campaign",
+      "result": "passed"
+    },
+    {
+      "tool": "google_ads_run_query",
+      "result": "passed"
+    },
+    {
+      "tool": "campaign_creation_create_campaign_bundle",
+      "result": "rejected as expected"
+    },
+    {
+      "tool": "google_ads_run_query",
+      "result": "passed"
+    },
+    {
+      "tool": "campaign_creation_create_campaign_bundle",
+      "result": "passed"
+    },
+    {
+      "tool": "google_ads_run_query",
+      "result": "passed"
+    },
+    {
+      "tool": "google_ads_run_query",
+      "result": "passed"
+    },
+    {
+      "tool": "google_ads_run_query",
+      "result": "passed"
+    },
+    {
+      "tool": "google_ads_run_query",
+      "result": "passed"
+    },
+    {
+      "tool": "google_ads_run_query",
+      "result": "passed"
+    },
+    {
+      "tool": "google_ads_run_query",
+      "result": "passed"
+    }
+  ],
+  "keyword_retained": "3 bhk apartments in gachibowli",
+  "keyword_excluded": "3 bhk apartments for rent",
+  "illustrative_daily_budget_inr": 500,
+  "resources_created": 8,
+  "campaign_status": "PAUSED",
+  "ad_group_status": "PAUSED",
+  "ad_status": "PAUSED"
+}

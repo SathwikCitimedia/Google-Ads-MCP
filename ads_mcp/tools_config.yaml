@@ -1,0 +1,22 @@
+# tools_config.yaml
+#
+# Tools configuration for the Google Ads MCP server.
+# Modify this file to enable/disable tool namespaces or set custom prefixes.
+
+namespaces:
+  customers: true
+  search: true
+  metadata: true
+  labels: true
+  assets: true
+  criteria: true
+  google_ads: true
+  keyword_planning: true
+  campaign_creation: true
+  account: true
+  changes: true
+  conversions: true
+  targeting: true
+  reporting: true
+  optimization: true
+  lifecycle: true
