@@ -152,8 +152,8 @@ def test_reports_and_aliases(sdk):
         ), patch.object(mod, "manage_negative_keywords", return_value="ok") as neg:
             async with Client(mcp) as c:
                 names = [t.name for t in await c.list_tools()]
-                assert len(names) == len(set(names)) == 79
-                assert len([n for n in names if n.startswith("google_ads_")]) == 15
+                assert len(names) == len(set(names)) == 82
+                assert len([n for n in names if n.startswith("google_ads_")]) == 18
                 await c.call_tool("google_ads_list_accounts", {})
                 svc.list_accessible_customers.assert_called_once()
                 for tool, resource in zip(

@@ -4912,6 +4912,129 @@
         }
       },
       "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Propose attaching existing assets such as sitelinks, callouts, structured snippets or images to the account, a campaign or an ad group, or detaching them with UNLINK. Create assets with assets_create_asset first. resource_id is the campaign or ad group ID; omit it for ACCOUNT. The field type is read from each asset: images default to AD_IMAGE, and text assets need field_type BUSINESS_NAME. Linked assets can serve at once in enabled campaigns. Require explicit confirmation.",
+      "inputSchema": {
+        "properties": {
+          "level": {
+            "enum": [
+              "ACCOUNT",
+              "CAMPAIGN",
+              "AD_GROUP"
+            ],
+            "type": "string"
+          },
+          "asset_ids": {
+            "items": {
+              "pattern": "^[1-9][0-9]*$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "type": "array"
+          },
+          "action": {
+            "default": "LINK",
+            "enum": [
+              "LINK",
+              "UNLINK"
+            ],
+            "type": "string"
+          },
+          "resource_id": {
+            "anyOf": [
+              {
+                "pattern": "^[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "field_type": {
+            "anyOf": [
+              {
+                "enum": [
+                  "SITELINK",
+                  "CALLOUT",
+                  "STRUCTURED_SNIPPET",
+                  "AD_IMAGE",
+                  "BUSINESS_LOGO",
+                  "BUSINESS_NAME",
+                  "CALL",
+                  "PRICE",
+                  "PROMOTION",
+                  "LEAD_FORM",
+                  "MOBILE_APP"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "validate_only": {
+            "default": true,
+            "type": "boolean"
+          },
+          "checksum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "level",
+          "asset_ids"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "google_ads_link_assets",
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "title": "Google Ads Link Assets"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
         "readOnlyHint": true
       },
       "description": "List the accounts you can use: directly accessible accounts and the client accounts directly under any manager (MCC) you can access. Pass any listed customer_id to other tools; the manager path is added automatically. For clients under sub-managers, use account_list_manager_advertisers.",
@@ -4972,6 +5095,101 @@
         "additionalProperties": true
       },
       "title": "Google Ads Run Query"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Propose campaign bid adjustments by device, in percent. Devices you leave out keep their current adjustment. Smart Bidding ignores adjustments except -100%, which stops ads on that device. Require explicit confirmation.",
+      "inputSchema": {
+        "properties": {
+          "campaign_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "type": "string"
+          },
+          "adjustments": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "device": {
+                  "enum": [
+                    "MOBILE",
+                    "DESKTOP",
+                    "TABLET"
+                  ],
+                  "type": "string"
+                },
+                "percent": {
+                  "description": "Bid change in percent: -90 to 900. 0 clears the adjustment. -100 stops ads on this device.",
+                  "maximum": 900,
+                  "minimum": -100,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "device",
+                "percent"
+              ],
+              "type": "object"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "type": "array"
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "validate_only": {
+            "default": true,
+            "type": "boolean"
+          },
+          "checksum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "campaign_id",
+          "adjustments"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "google_ads_set_device_bid_adjustments",
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "title": "Google Ads Set Device Bid Adjustments"
     },
     {
       "_meta": {
@@ -5267,6 +5485,85 @@
         "x-fastmcp-wrap-result": true
       },
       "title": "Google Ads Update Keyword Bid"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Propose enabling, pausing or permanently removing a keyword. Find criterion IDs with google_ads_get_keyword_performance. Enabling can start serving in an enabled ad group. Require explicit confirmation.",
+      "inputSchema": {
+        "properties": {
+          "ad_group_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "type": "string"
+          },
+          "criterion_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ENABLED",
+              "PAUSED",
+              "REMOVED"
+            ],
+            "type": "string"
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "validate_only": {
+            "default": true,
+            "type": "boolean"
+          },
+          "checksum": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "ad_group_id",
+          "criterion_id",
+          "status"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "google_ads_update_keyword_status",
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "type": "object",
+        "x-fastmcp-wrap-result": true
+      },
+      "title": "Google Ads Update Keyword Status"
     },
     {
       "_meta": {

@@ -13,6 +13,7 @@ from mcp.types import ToolAnnotations
 from pydantic import (
     AfterValidator,
     BaseModel,
+    ConfigDict,
     Field,
     HttpUrl,
     StringConstraints,
@@ -290,9 +291,8 @@ def add_negative_keywords(
     )
 
 
-def mutate(cid, kind, verb, data, validate_only, checksum):
+def _operation(client, kind, verb, data):
     # Build a typed GoogleAdsService operation so all edits share a single RPC.
-    client = utils.get_googleads_client()
     op = client.get_type("MutateOperation")
     part = getattr(op, kind + "_operation")
     if verb == "remove":
@@ -303,12 +303,23 @@ def mutate(cid, kind, verb, data, validate_only, checksum):
         setattr(part, verb, entity)
         if verb == "update":
             part.update_mask.paths.extend(k for k in data if k != "resource_name")
+    return op
+
+
+def mutate(cid, kind, verb, data, validate_only, checksum, items=None):
+    return mutate_many(cid, [(kind, verb, data)], validate_only, checksum, items)
+
+
+def mutate_many(cid, changes, validate_only, checksum, items=None):
+    """Send (kind, verb, data) changes as one atomic request: all apply or none do."""
+    client = utils.get_googleads_client()
+    ops = [_operation(client, kind, verb, data) for kind, verb, data in changes]
 
     def send(check):
         svc = utils.get_googleads_service_from_client(client, "GoogleAdsService")
         req = client.get_type("MutateGoogleAdsRequest")
         req.customer_id = cid
-        req.mutate_operations.append(op)
+        req.mutate_operations.extend(ops)
         req.validate_only = check
         return svc.mutate(request=req)
 
@@ -326,8 +337,9 @@ def mutate(cid, kind, verb, data, validate_only, checksum):
         customer_id=cid,
         validate_only=validate_only,
         checksum=checksum,
-        operation_payload=[op],
-        change_items=[
+        operation_payload=ops,
+        change_items=items
+        or [
             ChangeItem(
                 operation=verb.upper(),
                 entity_readable=kind,
@@ -336,6 +348,7 @@ def mutate(cid, kind, verb, data, validate_only, checksum):
                 ),
                 value_readable=json.dumps(data, ensure_ascii=False),
             )
+            for kind, verb, data in changes
         ],
         validate_fn=lambda: send(True),
         commit_fn=commit,
@@ -436,6 +449,320 @@ def update_keyword_bid(
         validate_only,
         checksum,
     )
+
+
+_KEYWORD_QUERY = (
+    "SELECT ad_group_criterion.criterion_id, ad_group_criterion.type, "
+    "ad_group_criterion.negative, ad_group_criterion.status, "
+    "ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type "
+    "FROM ad_group_criterion WHERE ad_group.id = {ad_group} "
+    "AND ad_group_criterion.criterion_id = {criterion} LIMIT 1"
+)
+
+
+@marketing.tool(annotations=WRITE)
+def update_keyword_status(
+    ad_group_id: Id,
+    criterion_id: Id,
+    status: Status,
+    customer_id: str | None = None,
+    validate_only: bool = True,
+    checksum: str | None = None,
+) -> str:
+    """Propose enabling, pausing or permanently removing a keyword. Find criterion IDs with google_ads_get_keyword_performance. Enabling can start serving in an enabled ad group. Require explicit confirmation."""
+    cid = account(customer_id)
+    rows = fetch(
+        cid, _KEYWORD_QUERY.format(ad_group=ad_group_id, criterion=criterion_id), 1
+    )["rows"]
+    if not rows:
+        raise ToolError(
+            f"Ad group {ad_group_id} has no keyword with criterion ID {criterion_id}. "
+            "Find criterion IDs with google_ads_get_keyword_performance."
+        )
+    row = rows[0]
+    if row["ad_group_criterion.type"] != "KEYWORD" or row["ad_group_criterion.negative"]:
+        raise ToolError(
+            "This criterion is not a positive keyword. "
+            "Manage negative keywords with criteria_manage_negative_keywords."
+        )
+    current = row["ad_group_criterion.status"]
+    if current == "REMOVED":
+        raise ToolError("This keyword is already removed and cannot be changed.")
+    data = dict(
+        resource_name=f"customers/{cid}/adGroupCriteria/{ad_group_id}~{criterion_id}"
+    )
+    verb = "remove" if status == "REMOVED" else "update"
+    if verb == "update":
+        data["status"] = status
+    keyword = (
+        f'keyword "{row["ad_group_criterion.keyword.text"]}" '
+        f'({row["ad_group_criterion.keyword.match_type"]})'
+    )
+    items = [
+        ChangeItem(
+            operation=verb.upper(),
+            entity_readable=keyword,
+            primary_key_readable=data["resource_name"],
+            field_readable="status",
+            value_readable=status,
+            original_value_readable=current,
+        )
+    ]
+    return mutate(
+        cid, "ad_group_criterion", verb, data, validate_only, checksum, items
+    )
+
+
+def _device_percent(value: int) -> int:
+    if -100 < value < -90:
+        raise ValueError("Use -100 to exclude a device, or a value from -90 to 900.")
+    return value
+
+
+class DeviceAdjustment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    device: Literal["MOBILE", "DESKTOP", "TABLET"]
+    percent: Annotated[
+        int,
+        Field(
+            ge=-100,
+            le=900,
+            description="Bid change in percent: -90 to 900. 0 clears the adjustment. -100 stops ads on this device.",
+        ),
+        AfterValidator(_device_percent),
+    ]
+
+
+_SMART_BIDDING = {
+    "MAXIMIZE_CONVERSIONS",
+    "MAXIMIZE_CONVERSION_VALUE",
+    "TARGET_CPA",
+    "TARGET_ROAS",
+}
+
+
+def _percent_text(modifier) -> str:
+    if modifier is None:
+        return "no adjustment"
+    percent = round((modifier - 1) * 100)
+    if percent == -100:
+        return "-100% (device excluded)"
+    return "no adjustment" if percent == 0 else f"{percent:+d}%"
+
+
+def _device_rows(cid, campaign_id) -> dict:
+    """Device criteria by device: (resource name, modifier or None when no adjustment is set).
+
+    Google omits bid_modifier when no adjustment is set, while 0 means the device is
+    excluded, so this reads field presence instead of the flattened fetch() output.
+    """
+    svc = utils.get_googleads_service("GoogleAdsService")
+    query = (
+        "SELECT campaign_criterion.resource_name, campaign_criterion.device.type, "
+        "campaign_criterion.bid_modifier FROM campaign_criterion "
+        f"WHERE campaign.id = {campaign_id} AND campaign_criterion.type = 'DEVICE'"
+    )
+    found = {}
+    try:
+        for batch in svc.search_stream(customer_id=cid, query=query):
+            for row in batch.results:
+                criterion = row.campaign_criterion
+                found[criterion.device.type_.name] = (
+                    criterion.resource_name,
+                    criterion.bid_modifier if "bid_modifier" in criterion else None,
+                )
+    except GoogleAdsException as exc:
+        raise ToolError(utils.format_google_ads_error(exc)) from exc
+    return found
+
+
+@marketing.tool(annotations=WRITE)
+def set_device_bid_adjustments(
+    campaign_id: Id,
+    adjustments: Annotated[list[DeviceAdjustment], Field(min_length=1, max_length=3)],
+    customer_id: str | None = None,
+    validate_only: bool = True,
+    checksum: str | None = None,
+) -> str:
+    """Propose campaign bid adjustments by device, in percent. Devices you leave out keep their current adjustment. Smart Bidding ignores adjustments except -100%, which stops ads on that device. Require explicit confirmation."""
+    devices = [item.device for item in adjustments]
+    if len(set(devices)) != len(devices):
+        raise ToolError("List each device once.")
+    cid = account(customer_id)
+    campaign = fetch(
+        cid,
+        "SELECT campaign.id, campaign.name, campaign.status, "
+        "campaign.bidding_strategy_type FROM campaign "
+        f"WHERE campaign.id = {campaign_id} LIMIT 1",
+        1,
+    )["rows"]
+    if not campaign or campaign[0]["campaign.status"] == "REMOVED":
+        raise ToolError(f"Campaign {campaign_id} was not found or is removed.")
+    existing = _device_rows(cid, campaign_id)
+    name = f'campaign "{campaign[0]["campaign.name"]}" ({campaign_id})'
+    smart = campaign[0]["campaign.bidding_strategy_type"] in _SMART_BIDDING
+    changes, items = [], []
+    for item in adjustments:
+        modifier = round(1 + item.percent / 100, 2)
+        resource, current = existing.get(item.device, (None, None))
+        if resource is not None:
+            changes.append(
+                (
+                    "campaign_criterion",
+                    "update",
+                    dict(resource_name=resource, bid_modifier=modifier),
+                )
+            )
+        else:
+            changes.append(
+                (
+                    "campaign_criterion",
+                    "create",
+                    dict(
+                        campaign=f"customers/{cid}/campaigns/{campaign_id}",
+                        device=dict(type_=item.device),
+                        bid_modifier=modifier,
+                    ),
+                )
+            )
+        value = _percent_text(modifier)
+        if smart and item.percent != -100:
+            value += " (ignored by this campaign's Smart Bidding)"
+        items.append(
+            ChangeItem(
+                operation=changes[-1][1].upper(),
+                entity_readable=f"{item.device} bid adjustment",
+                primary_key_readable=name,
+                field_readable="bid adjustment",
+                value_readable=value,
+                original_value_readable=_percent_text(current),
+            )
+        )
+    return mutate_many(cid, changes, validate_only, checksum, items)
+
+
+# Asset type -> field types it can be linked as. The first one is the default.
+_ASSET_FIELDS = {
+    "SITELINK": ("SITELINK",),
+    "CALLOUT": ("CALLOUT",),
+    "STRUCTURED_SNIPPET": ("STRUCTURED_SNIPPET",),
+    "IMAGE": ("AD_IMAGE", "BUSINESS_LOGO"),
+    "CALL": ("CALL",),
+    "PRICE": ("PRICE",),
+    "PROMOTION": ("PROMOTION",),
+    "LEAD_FORM": ("LEAD_FORM",),
+    "MOBILE_APP": ("MOBILE_APP",),
+    # Text assets are usually ad copy, so a business name link must be explicit.
+    "TEXT": ("BUSINESS_NAME",),
+}
+_EXPLICIT_FIELD = {"TEXT"}
+AssetField = Literal[
+    "SITELINK",
+    "CALLOUT",
+    "STRUCTURED_SNIPPET",
+    "AD_IMAGE",
+    "BUSINESS_LOGO",
+    "BUSINESS_NAME",
+    "CALL",
+    "PRICE",
+    "PROMOTION",
+    "LEAD_FORM",
+    "MOBILE_APP",
+]
+_ASSET_LEVELS = {
+    "ACCOUNT": ("customer_asset", "customerAssets", None, "account"),
+    "CAMPAIGN": ("campaign_asset", "campaignAssets", "campaigns", "campaign"),
+    "AD_GROUP": ("ad_group_asset", "adGroupAssets", "adGroups", "ad group"),
+}
+_ASSET_QUERY = (
+    "SELECT asset.id, asset.type, asset.name, asset.sitelink_asset.link_text, "
+    "asset.callout_asset.callout_text, asset.structured_snippet_asset.header, "
+    "asset.text_asset.text, asset.call_asset.phone_number "
+    "FROM asset WHERE asset.id IN ({ids})"
+)
+
+
+def _asset_label(row) -> str:
+    for key in (
+        "asset.sitelink_asset.link_text",
+        "asset.callout_asset.callout_text",
+        "asset.structured_snippet_asset.header",
+        "asset.text_asset.text",
+        "asset.call_asset.phone_number",
+        "asset.name",
+    ):
+        if row.get(key):
+            return f'{row["asset.type"]} asset "{row[key]}" ({row["asset.id"]})'
+    return f'{row["asset.type"]} asset {row["asset.id"]}'
+
+
+@marketing.tool(annotations=WRITE)
+def link_assets(
+    level: Literal["ACCOUNT", "CAMPAIGN", "AD_GROUP"],
+    asset_ids: Annotated[list[Id], Field(min_length=1, max_length=20)],
+    action: Literal["LINK", "UNLINK"] = "LINK",
+    resource_id: Id | None = None,
+    field_type: AssetField | None = None,
+    customer_id: str | None = None,
+    validate_only: bool = True,
+    checksum: str | None = None,
+) -> str:
+    """Propose attaching existing assets such as sitelinks, callouts, structured snippets or images to the account, a campaign or an ad group, or detaching them with UNLINK. Create assets with assets_create_asset first. resource_id is the campaign or ad group ID; omit it for ACCOUNT. The field type is read from each asset: images default to AD_IMAGE, and text assets need field_type BUSINESS_NAME. Linked assets can serve at once in enabled campaigns. Require explicit confirmation."""
+    if len(set(asset_ids)) != len(asset_ids):
+        raise ToolError("List each asset ID once.")
+    kind, path, parent, noun = _ASSET_LEVELS[level]
+    if (level == "ACCOUNT") != (resource_id is None):
+        raise ToolError(
+            "Omit resource_id for ACCOUNT. Give the campaign or ad group ID for CAMPAIGN or AD_GROUP."
+        )
+    cid = account(customer_id)
+    rows = {
+        str(row["asset.id"]): row
+        for row in fetch(
+            cid, _ASSET_QUERY.format(ids=", ".join(asset_ids)), len(asset_ids)
+        )["rows"]
+    }
+    missing = [asset for asset in asset_ids if asset not in rows]
+    if missing:
+        raise ToolError(f"These asset IDs were not found: {', '.join(missing)}.")
+    changes, items = [], []
+    target = noun if resource_id is None else f"{noun} {resource_id}"
+    for asset in asset_ids:
+        row = rows[asset]
+        allowed = _ASSET_FIELDS.get(row["asset.type"])
+        if allowed is None:
+            raise ToolError(
+                f"{row['asset.type']} assets cannot be linked with this tool."
+            )
+        if field_type is None and row["asset.type"] in _EXPLICIT_FIELD:
+            raise ToolError(
+                f"Asset {asset} is a text asset. Pass field_type BUSINESS_NAME to use it as the business name."
+            )
+        chosen = field_type or allowed[0]
+        if chosen not in allowed:
+            raise ToolError(
+                f"Asset {asset} is {row['asset.type']}; it can be linked as {', '.join(allowed)}, not {chosen}."
+            )
+        keys = [asset, chosen] if resource_id is None else [resource_id, asset, chosen]
+        if action == "UNLINK":
+            verb = "remove"
+            data = dict(resource_name=f"customers/{cid}/{path}/{'~'.join(keys)}")
+        else:
+            verb = "create"
+            data = dict(asset=f"customers/{cid}/assets/{asset}", field_type=chosen)
+            if parent:
+                data[noun.replace(" ", "_")] = f"customers/{cid}/{parent}/{resource_id}"
+        changes.append((kind, verb, data))
+        items.append(
+            ChangeItem(
+                operation=verb.upper(),
+                entity_readable=_asset_label(row),
+                primary_key_readable=target,
+                field_readable="field_type",
+                value_readable=chosen,
+            )
+        )
+    return mutate_many(cid, changes, validate_only, checksum, items)
 
 
 _INSERTION = re.compile(r"\{([^{}]*)\}")

@@ -38,7 +38,7 @@ On Linux or macOS point command to the absolute path of .venv/bin/google-ads-mcp
 
 ## Tool catalog
 
-The default configuration exposes 48 read or validation tools. Setting GOOGLE_ADS_ALLOW_WRITES=true and restarting exposes 79 total tool names, including compatibility aliases. The complete schemas are in tests/smoke/golden_tools_list.json.
+The default configuration exposes 48 read or validation tools. Setting GOOGLE_ADS_ALLOW_WRITES=true and restarting exposes 82 total tool names, including compatibility aliases. The complete schemas are in tests/smoke/golden_tools_list.json.
 
 | Origin | Tools |
 |---|---|
@@ -46,6 +46,7 @@ The default configuration exposes 48 read or validation tools. Setting GOOGLE_AD
 | Google writes | assets_create_asset, assets_upload_video_asset, labels_manage_labels, labels_manage_label_associations, criteria_manage_negative_keywords, criteria_manage_shared_negative_sets |
 | Ported reads | google_ads_list_accounts, google_ads_run_query, google_ads_get_campaign_performance, google_ads_get_ad_group_performance, google_ads_get_keyword_performance, google_ads_get_search_terms, google_ads_get_ads, google_ads_get_recommendations, google_ads_get_change_history |
 | Ported writes | google_ads_add_negative_keywords, google_ads_update_campaign_budget, google_ads_update_campaign_status, google_ads_update_ad_group_status, google_ads_update_keyword_bid, google_ads_create_responsive_search_ad |
+| Search gap writes | google_ads_update_keyword_status, google_ads_set_device_bid_adjustments, google_ads_link_assets |
 
 Account listing and negative keyword creation delegate to upstream functions. Raw GAQL and structured search have different input shapes. Reports return flat field keys, row_count and truncated, with a default cap of 1,000. Change history supports today, yesterday and the last 7 or 14 days to stay inside retention. Performance reports calculate the last 90 days in the account time zone. Monetary inputs use micros, e.g. 500,000,000 for 500 account currency units. Budget IDs differ from campaign IDs.
 

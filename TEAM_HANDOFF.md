@@ -1,6 +1,6 @@
 # Unified Google Ads MCP v0.3.0
 
-This package extends the v0.2.0 source and keeps its existing tool names and schemas. It includes 79 tool definitions, of which 48 are available with Ads writes disabled. Shared HTTP calls use dynamic Google OAuth and a short-lived workspace assertion signed by the Daisy backend. The archive contains source, an installable wheel, test fixtures, and the original ten marketing skills.
+This package extends the v0.2.0 source and keeps its existing tool names and schemas. It includes 82 tool definitions, of which 48 are available with Ads writes disabled. Shared HTTP calls use dynamic Google OAuth and a short-lived workspace assertion signed by the Daisy backend. The archive contains source, an installable wheel, test fixtures, and the original ten marketing skills.
 
 Start with [Shared workspace integration](docs/shared-workspace.md) for the Daisy gateway and review endpoint, [the tool catalog](docs/v0.3-tools.md) for the new 33 tools, and [verification results](CHECKS.md) for what has been exercised.
 

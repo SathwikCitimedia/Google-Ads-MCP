@@ -39,6 +39,11 @@ claude mcp add google-ads -- /absolute/path/.venv/bin/google-ads-mcp
   bidding only)
 - `google_ads_create_responsive_search_ad` — push a new RSA (headlines +
   descriptions) into an ad group
+- `google_ads_update_keyword_status` — enable/pause/remove a keyword
+- `google_ads_set_device_bid_adjustments` — raise or lower campaign bids
+  on mobile, desktop or tablet (-100% stops ads on that device)
+- `google_ads_link_assets` — attach or detach sitelinks, callouts,
+  structured snippets and images on the account, a campaign or an ad group
 
 ## Planning tools
 

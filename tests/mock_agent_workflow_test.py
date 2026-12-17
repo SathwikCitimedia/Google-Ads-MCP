@@ -155,6 +155,21 @@ class FakeAdsAccount:
                     }
                 }
             ]
+        elif resource == "customer_client":
+            records = [
+                {
+                    "customer_client": {
+                        "id": int(CUSTOMER),
+                        "descriptive_name": "Offline advertiser",
+                        "manager": False,
+                        "status": "ENABLED",
+                        "level": 0,
+                        "currency_code": "INR",
+                        "time_zone": "Asia/Kolkata",
+                        "test_account": True,
+                    }
+                }
+            ]
         elif resource == "language_constant":
             assert "'en'" in query
             records = [
@@ -264,7 +279,7 @@ async def run_agent(cwd):
     )
     async with Client(transport) as client:
         names = {tool.name for tool in await client.list_tools()}
-        assert len(names) == 79
+        assert len(names) == 82
         calls = []
 
         async def tool(name, arguments=None, expect_failure=False):
@@ -294,6 +309,9 @@ async def run_agent(cwd):
         accounts = await tool("google_ads_list_accounts")
         (cid,) = accounts["accessible_customers"]
         assert cid == CUSTOMER
+        assert [(a["customer_id"], a["access"]) for a in accounts["accounts"]] == [
+            (CUSTOMER, "direct")
+        ]
         targeting = await tool(
             "keyword_planning_resolve_targeting",
             {
