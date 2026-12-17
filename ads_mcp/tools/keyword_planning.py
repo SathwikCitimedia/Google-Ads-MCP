@@ -22,21 +22,25 @@ KeywordText = Annotated[
 ]
 GeoIds = Annotated[list[Id], Field(min_length=1, max_length=10)]
 SeedKeywords = Annotated[list[KeywordText], Field(min_length=1, max_length=100)]
+# Google accepts at most 20 seed keywords for keyword ideas.
+IdeaSeedKeywords = Annotated[list[KeywordText], Field(min_length=1, max_length=20)]
 Network = Literal["GOOGLE_SEARCH", "GOOGLE_SEARCH_AND_PARTNERS"]
 MatchType = Literal["EXACT", "PHRASE", "BROAD"]
 LookupLimit = Annotated[int, Field(ge=1, le=200)]
 PageToken = Annotated[str, StringConstraints(min_length=1, max_length=4096)]
 
 # Rate limiting is managed by Google. Allow a bounded retry for transient reads.
+# Planner requests (URL and site seeds, forecasts) can take tens of seconds, so
+# each attempt gets a generous deadline and timeouts are not retried.
+READ_TIMEOUT = 60
 READ_RETRY = retry.Retry(
     predicate=retry.if_exception_type(
         exceptions.ServiceUnavailable,
         exceptions.InternalServerError,
-        exceptions.DeadlineExceeded,
     ),
     initial=1,
     maximum=4,
-    timeout=18,
+    timeout=90,
 )
 
 
@@ -68,9 +72,13 @@ def planner_rpc(method, request):
 
 def read_rpc(method, request):
     try:
-        return method(request=request, timeout=8, retry=READ_RETRY)
+        return method(request=request, timeout=READ_TIMEOUT, retry=READ_RETRY)
     except GoogleAdsException as exc:
         raise ToolError(utils.format_google_ads_error(exc)) from exc
+    except (exceptions.RetryError, exceptions.DeadlineExceeded) as exc:
+        raise ToolError(
+            "Google Ads did not answer in time. Try again, or narrow the request."
+        ) from exc
     except exceptions.ResourceExhausted as exc:
         raise ToolError(
             "Google Ads quota or rate limit reached. Wait before requesting more planning data."
@@ -161,7 +169,7 @@ def resolve_targeting(
         Annotated[
             list[
                 Annotated[
-                    str, StringConstraints(pattern=r"^[a-z]{2,3}(-[A-Za-z]{2,8})?$")
+                    str, StringConstraints(pattern=r"^[a-z]{2,3}([_-][A-Za-z0-9]{2,8})?$")
                 ]
             ],
             Field(max_length=10),
@@ -199,7 +207,12 @@ def resolve_targeting(
             )
     languages = {"rows": [], "truncated": False}
     if language_codes:
-        codes = ", ".join(f"'{code}'" for code in unique(language_codes))
+        # Google writes some codes with an underscore (zh_CN, zh_TW); accept
+        # either separator and query both spellings.
+        variants = []
+        for code in language_codes:
+            variants += [code, code.replace("-", "_"), code.replace("_", "-")]
+        codes = ", ".join(f"'{code}'" for code in unique(variants))
         languages = read_query(
             cid,
             "SELECT language_constant.id, language_constant.code, language_constant.name "
@@ -240,7 +253,7 @@ def ideas(customer_id, targeting, seeds, page_size, page_token):
 
 @planning.tool(annotations=READ)
 def generate_keyword_ideas(
-    keywords: SeedKeywords,
+    keywords: IdeaSeedKeywords,
     geo_ids: GeoIds,
     language_id: Id,
     customer_id: str | None = None,

@@ -37,7 +37,11 @@ from google.protobuf.json_format import MessageToDict
 from google.protobuf.message import Message as PbMessage
 import proto
 
-from ads_mcp.mcp_header_interceptor import MCPHeaderInterceptor, WorkspaceInterceptor
+from ads_mcp.mcp_header_interceptor import (
+    LoginCustomerInterceptor,
+    MCPHeaderInterceptor,
+    WorkspaceInterceptor,
+)
 from ads_mcp.workspace import ACTIVE, check_customer, shared_mode
 
 # filename for generated field information used by search
@@ -61,12 +65,55 @@ class MutateOperation(str, Enum):
     REMOVE = "REMOVE"
 
 
+def serving_http() -> bool:
+    """Returns True while handling a request that arrived over HTTP."""
+    from fastmcp.server.dependencies import get_http_request
+
+    try:
+        get_http_request()
+    except RuntimeError:
+        return False
+    return True
+
+
 def is_remote_oauth_mode() -> bool:
-    """Returns True when the server is configured to run in remote OAuth HTTP mode."""
+    """Returns True for remote callers: OAuth HTTP mode or any HTTP request.
+
+    Unified fork: a server published over HTTP is remote even when the OAuth
+    variables are unset (for example behind a hosting gateway). Remote callers
+    never use server credentials, server defaults or server-local files.
+    """
     return bool(
         os.environ.get("GOOGLE_ADS_MCP_OAUTH_CLIENT_ID")
         and os.environ.get("GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET")
-    )
+    ) or serving_http()
+
+
+def _error_hints(ex: GoogleAdsException) -> list[str]:
+    hints = []
+    for error in ex.failure.errors:
+        message = (error.message or "").lower()
+        code = str(error.error_code)
+        if "explorer access" in message:
+            hint = (
+                "Hint: this server's Google Cloud project has Explorer access to "
+                "the Google Ads API, which does not allow this feature (for "
+                "example Keyword Planner). The server owner must apply for Basic "
+                "or Standard access."
+            )
+        elif "USER_PERMISSION_DENIED" in code:
+            hint = (
+                "Hint: the signed-in Google account cannot access this customer "
+                "ID. Call the list_accounts tool to see the accounts available "
+                "to you."
+            )
+        elif "quota_error" in code or "RESOURCE_EXHAUSTED" in code:
+            hint = "Hint: a Google Ads API quota was reached. Try again later."
+        else:
+            continue
+        if hint not in hints:
+            hints.append(hint)
+    return hints
 
 
 def format_google_ads_error(ex: GoogleAdsException) -> str:
@@ -74,7 +121,7 @@ def format_google_ads_error(ex: GoogleAdsException) -> str:
     error_msgs = [
         f"Google Ads API Error: {error.message}" for error in ex.failure.errors
     ]
-    details = "\n".join(error_msgs)
+    details = "\n".join(error_msgs + _error_hints(ex))
     if details:
         return f"Request ID: {ex.request_id}\n{details}"
     return f"Request ID: {ex.request_id}"
@@ -109,16 +156,22 @@ def _create_credentials() -> google.auth.credentials.Credentials:
         # Create credentials using the access token provided by FastMCP
         return Credentials(token=token_obj.token)
 
-    # Unified fork: local refresh tokens must never be reused by HTTP callers.
+    # Unified fork: server credentials (refresh token or Application Default
+    # Credentials) must never be used for remote callers. Fail closed.
     if is_remote_oauth_mode():
-        raise RuntimeError("Missing authenticated Google OAuth context")
+        raise RuntimeError(
+            "Sign in with Google to use this server: the request carried no "
+            "authenticated Google OAuth token."
+        )
     refresh = os.getenv("GOOGLE_ADS_REFRESH_TOKEN")
     if refresh:
         client_id = os.getenv("GOOGLE_ADS_CLIENT_ID")
         secret = os.getenv("GOOGLE_ADS_CLIENT_SECRET")
-        if not client_id or not secret or not os.getenv("GOOGLE_ADS_DEVELOPER_TOKEN"):
+        # Google retired developer tokens on 2026-09-09; access levels now
+        # belong to the Cloud project. A configured token is still sent.
+        if not client_id or not secret:
             raise ValueError(
-                "Local refresh token requires OAuth client ID, secret and Ads developer token"
+                "Local refresh token requires the OAuth client ID and secret"
             )
         return Credentials(
             token=None,
@@ -195,6 +248,9 @@ def get_googleads_service_from_client(
     interceptors = [MCPHeaderInterceptor()]
     if shared_mode():
         interceptors.insert(0, WorkspaceInterceptor(service_name))
+    elif not client.login_customer_id:
+        # Unified fork: reach client accounts through the caller's own manager.
+        interceptors.append(LoginCustomerInterceptor())
     return client.get_service(service_name, interceptors=interceptors)
 
 

@@ -133,10 +133,12 @@ def update_campaign(
     if changes.name is not None:
         fields["name"] = changes.name
         mask.append("name")
-    if changes.end_date is not None or changes.clear_end_date:
-        fields["end_date_time"] = (
-            f"{changes.end_date} 23:59:59" if changes.end_date else ""
-        )
+    if changes.end_date is not None:
+        fields["end_date_time"] = f"{changes.end_date} 23:59:59"
+        mask.append("end_date_time")
+    elif changes.clear_end_date:
+        # Clearing means naming the field in the mask while leaving it unset;
+        # an explicit empty string is not a valid date-time.
         mask.append("end_date_time")
     if changes.search_partners is not None:
         fields["network_settings"] = {"target_search_network": changes.search_partners}
@@ -151,7 +153,7 @@ def update_campaign(
             f"customers/{cid}/campaignBudgets/{changes.budget_id}"
         )
         mask.append("campaign_budget")
-    if not fields:
+    if not mask:
         raise ToolError("Provide at least one campaign field to update.")
     return submit(
         cid,

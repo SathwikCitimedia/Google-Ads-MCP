@@ -35,6 +35,9 @@ def entities(cid, campaign_id):
         "Ad groups",
     )
     ads = complete(policy(cid, campaign_id, 1000), "Ads")
+    # GAQL still returns ads whose ad group was removed; those can never serve.
+    live_groups = {str(row["ad_group.id"]) for row in groups}
+    ads = [ad for ad in ads if str(ad["ad_group.id"]) in live_groups]
     return groups, ads
 
 

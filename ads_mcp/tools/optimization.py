@@ -46,6 +46,8 @@ def find_negative_keyword_candidates(
             period.where(),
             f"metrics.cost_micros >= {minimum_cost_micros}",
             "metrics.conversions = 0",
+            # Filter in the query so excluded terms do not use up the limit.
+            "search_term_view.status NOT IN ('EXCLUDED', 'ADDED_EXCLUDED')",
         ],
         limit,
         "metrics.cost_micros DESC",

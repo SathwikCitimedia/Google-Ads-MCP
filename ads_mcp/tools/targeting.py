@@ -198,7 +198,27 @@ def restrictions(cid, campaign_id):
         query(cid, "campaign", [_TARGET_RESTRICTIONS], campaign_scope(campaign_id), 1),
         "Audience settings",
     )
-    return row[_TARGET_RESTRICTIONS]
+    # Repeated messages come back with numeric enums; report names instead.
+    return [
+        {
+            **item,
+            "targeting_dimension": _dimension_name(item.get("targeting_dimension")),
+        }
+        for item in row[_TARGET_RESTRICTIONS] or []
+    ]
+
+
+def _dimension_name(value):
+    from google.ads.googleads.v26.enums.types.targeting_dimension import (
+        TargetingDimensionEnum,
+    )
+
+    if isinstance(value, int):
+        try:
+            return TargetingDimensionEnum.TargetingDimension(value).name
+        except ValueError:
+            return value
+    return value
 
 
 @targeting.tool(annotations=READ)

@@ -7,8 +7,18 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from typing import Annotated, Literal
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from google.ads.googleads.errors import GoogleAdsException
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field, HttpUrl, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    HttpUrl,
+    StringConstraints,
+    TypeAdapter,
+    WithJsonSchema,
+)
 from ads_mcp import utils
 from ads_mcp.tools.core import list_accessible_customers
 from ads_mcp.tools.negative_keywords import (
@@ -53,20 +63,68 @@ def account(value):
     return value.replace("-", "")
 
 
+_TREE_QUERY = (
+    "SELECT customer_client.id, customer_client.descriptive_name, "
+    "customer_client.manager, customer_client.status, customer_client.level, "
+    "customer_client.currency_code, customer_client.time_zone, "
+    "customer_client.test_account FROM customer_client "
+    "WHERE customer_client.level <= 1 LIMIT 1001"
+)
+
+
 @marketing.tool(annotations=READ)
 def list_accounts() -> dict:
-    """List directly accessible accounts. Alias for customers_list_accessible_customers."""
-    return {"accessible_customers": list_accessible_customers()}
+    """List the accounts you can use: directly accessible accounts and the client accounts directly under any manager (MCC) you can access. Pass any listed customer_id to other tools; the manager path is added automatically. For clients under sub-managers, use account_list_manager_advertisers."""
+    direct = list_accessible_customers()
+    if ACTIVE.get() is not None:
+        return {"accessible_customers": direct}
+    accounts: dict[str, dict] = {}
+    unavailable = []
+    truncated = len(direct) > 50
+    for cid in direct[:50]:
+        try:
+            result = fetch(cid, _TREE_QUERY, 1000)
+        except ToolError as exc:
+            unavailable.append({"customer_id": cid, "error": str(exc)})
+            continue
+        truncated = truncated or result["truncated"]
+        for row in result["rows"]:
+            child = str(row["customer_client.id"])
+            entry = {
+                "customer_id": child,
+                "name": row["customer_client.descriptive_name"],
+                "manager": row["customer_client.manager"],
+                "status": row["customer_client.status"],
+                "currency_code": row["customer_client.currency_code"],
+                "time_zone": row["customer_client.time_zone"],
+                "test_account": row["customer_client.test_account"],
+                "access": "direct" if child == cid else "via_manager",
+                "manager_id": None if child == cid else cid,
+            }
+            known = accounts.get(child)
+            if known is None or (
+                known["access"] == "via_manager" and entry["access"] == "direct"
+            ):
+                accounts[child] = entry
+    return {
+        "accessible_customers": direct,
+        "accounts": list(accounts.values()),
+        "unavailable": unavailable,
+        "truncated": truncated,
+    }
 
 
 def fetch(cid, query, limit):
     svc = utils.get_googleads_service("GoogleAdsService")
     rows = []
-    for batch in svc.search_stream(customer_id=cid, query=query):
-        for row in batch.results:
-            if len(rows) == limit:
-                return dict(row_count=len(rows), rows=rows, truncated=True)
-            rows.append(utils.format_output_row(row, batch.field_mask.paths))
+    try:
+        for batch in svc.search_stream(customer_id=cid, query=query):
+            for row in batch.results:
+                if len(rows) == limit:
+                    return dict(row_count=len(rows), rows=rows, truncated=True)
+                rows.append(utils.format_output_row(row, batch.field_mask.paths))
+    except GoogleAdsException as exc:
+        raise ToolError(utils.format_google_ads_error(exc)) from exc
     return dict(row_count=len(rows), rows=rows, truncated=False)
 
 
@@ -84,7 +142,7 @@ FIELDS = {
     "keyword_view": "campaign.id, ad_group.id, ad_group_criterion.criterion_id, campaign.name, ad_group.name, ad_group_criterion.keyword.text, ad_group_criterion.keyword.match_type, ad_group_criterion.quality_info.quality_score, ad_group_criterion.quality_info.creative_quality_score, ad_group_criterion.quality_info.post_click_quality_score, ad_group_criterion.quality_info.search_predicted_ctr, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.average_cpc",
     "search_term_view": "campaign.name, ad_group.name, search_term_view.search_term, search_term_view.status, segments.keyword.info.text, segments.keyword.info.match_type, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions",
     "ad_group_ad": "campaign.name, ad_group.name, ad_group_ad.ad.id, ad_group_ad.ad.responsive_search_ad.headlines, ad_group_ad.ad.responsive_search_ad.descriptions, ad_group_ad.ad_strength, ad_group_ad.status",
-    "recommendation": "recommendation.type, recommendation.impact.base_metrics.impressions, recommendation.impact.potential_metrics.impressions, recommendation.campaign, recommendation.dismissed",
+    "recommendation": "recommendation.type, recommendation.impact, recommendation.campaign, recommendation.dismissed",
     "change_event": "change_event.change_date_time, change_event.change_resource_type, change_event.resource_change_operation, change_event.user_email, change_event.campaign, change_event.ad_group",
 }
 
@@ -380,17 +438,67 @@ def update_keyword_bid(
     )
 
 
-class Headline(BaseModel):
-    text: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)
+_INSERTION = re.compile(r"\{([^{}]*)\}")
+_INSERTION_TOKEN = re.compile(
+    r"^=?[A-Za-z_][\w.]*(?:\(.*\))?(?::(?P<default>.*))?$", re.S
+)
+
+
+def displayed_length(text: str) -> int:
+    """Length as Google counts it: insertions such as {KeyWord:Shoes} count their default text."""
+
+    def visible(match):
+        token = _INSERTION_TOKEN.match(match.group(1))
+        if token is None:
+            return match.group(0)
+        return token.group("default") or ""
+
+    return len(_INSERTION.sub(visible, text))
+
+
+def _ad_text(limit: int):
+    def check(value: str) -> str:
+        if displayed_length(value) > limit:
+            raise ValueError(
+                f"Text shows more than {limit} characters. Insertions such as "
+                "{KeyWord:default} count their default text."
+            )
+        return value
+
+    return Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=255),
+        AfterValidator(check),
+        Field(description=f"Up to {limit} displayed characters."),
     ]
+
+
+_HTTP_URL = TypeAdapter(HttpUrl)
+
+
+def _final_url(value: str) -> str:
+    """Validate as an HTTP(S) URL but keep the exact text, e.g. {lpurl} placeholders."""
+    value = value.strip()
+    url = _HTTP_URL.validate_python(value)
+    if url.username is not None or url.password is not None:
+        raise ValueError("Final URLs must omit login credentials.")
+    return value
+
+
+FinalUrl = Annotated[
+    str,
+    AfterValidator(_final_url),
+    WithJsonSchema({"type": "string", "format": "uri", "minLength": 1, "maxLength": 2083}),
+]
+
+
+class Headline(BaseModel):
+    text: _ad_text(30)
     pinned_field: Literal["HEADLINE_1", "HEADLINE_2", "HEADLINE_3"] | None = None
 
 
 class Description(BaseModel):
-    text: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=90)
-    ]
+    text: _ad_text(90)
     pinned_field: Literal["DESCRIPTION_1", "DESCRIPTION_2"] | None = None
 
 
@@ -399,7 +507,7 @@ def create_responsive_search_ad(
     ad_group_id: Id,
     headlines: Annotated[list[Headline], Field(min_length=3, max_length=15)],
     descriptions: Annotated[list[Description], Field(min_length=2, max_length=4)],
-    final_urls: Annotated[list[HttpUrl], Field(min_length=1)],
+    final_urls: Annotated[list[FinalUrl], Field(min_length=1)],
     customer_id: str | None = None,
     validate_only: bool = True,
     checksum: str | None = None,

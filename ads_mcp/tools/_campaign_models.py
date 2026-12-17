@@ -8,13 +8,12 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    HttpUrl,
     StringConstraints,
     model_validator,
 )
 
 from ads_mcp.tools.keyword_planning import Keyword
-from ads_mcp.tools.marketing import Amount, Description, Headline, Id
+from ads_mcp.tools.marketing import Amount, Description, FinalUrl, Headline, Id
 
 Name = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)
@@ -165,19 +164,15 @@ def check_keywords(keywords):
 class SearchAd(InputModel):
     headlines: Annotated[list[Headline], Field(min_length=3, max_length=15)]
     descriptions: Annotated[list[Description], Field(min_length=2, max_length=4)]
-    final_urls: Annotated[list[HttpUrl], Field(min_length=1, max_length=10)]
+    final_urls: Annotated[list[FinalUrl], Field(min_length=1, max_length=10)]
     path1: PathText | None = None
     path2: PathText | None = None
 
     @model_validator(mode="after")
     def check_urls_and_paths(self):
+        # FinalUrl already rejects URLs carrying login credentials.
         if self.path2 and not self.path1:
             raise ValueError("path2 requires path1.")
-        if any(
-            url.username is not None or url.password is not None
-            for url in self.final_urls
-        ):
-            raise ValueError("Final URLs must omit login credentials.")
         return self
 
     def to_google(self, group):

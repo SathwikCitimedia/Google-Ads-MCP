@@ -89,6 +89,39 @@ class MCPHeaderInterceptor(
         return self._mcp_intercept(continuation, client_call_details, request)
 
 
+class LoginCustomerInterceptor(
+    grpc.UnaryUnaryClientInterceptor, grpc.UnaryStreamClientInterceptor
+):
+    """Adds the caller's manager account as login-customer-id when needed.
+
+    Unified fork: a client account under a manager is only reachable when the
+    request names that manager. The path is looked up per signed-in caller, so
+    each user reaches their own accounts without any server-wide setting.
+    """
+
+    def _intercept(self, continuation, details, request):
+        customer_id = getattr(request, "customer_id", None)
+        metadata = list(details.metadata or [])
+        if customer_id and not any(key == "login-customer-id" for key, _ in metadata):
+            from ads_mcp import account_paths
+
+            try:
+                manager = account_paths.manager_for(customer_id)
+            except Exception:
+                logger.warning("Manager path lookup failed", exc_info=True)
+                manager = None
+            if manager:
+                metadata.append(("login-customer-id", manager))
+                details = details._replace(metadata=metadata)
+        return continuation(details, request)
+
+    def intercept_unary_unary(self, continuation, details, request):
+        return self._intercept(continuation, details, request)
+
+    def intercept_unary_stream(self, continuation, details, request):
+        return self._intercept(continuation, details, request)
+
+
 class WorkspaceInterceptor(
     grpc.UnaryUnaryClientInterceptor, grpc.UnaryStreamClientInterceptor
 ):
